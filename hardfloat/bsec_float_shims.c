@@ -41,11 +41,12 @@ uint32_t bsecsf___divsf3(uint32_t a, uint32_t b) { return u_(f_(a) / f_(b)); }
 
 // libgcc comparison results: eq/ne return 0 when equal; lt/le/gt/ge return <0, 0, >0 for
 // less, equal, greater. Unordered (NaN) returns 1 for eq/ne, 2 for lt/le (so a < b is false)
-// and -2 for gt/ge (so a > b is false).
+// and -2 for gt/ge (so a > b is false). NaN is checked on the bits so -ffast-math can't drop it.
+static inline int is_nan_(uint32_t u) { return (u & 0x7fffffffu) > 0x7f800000u; }
 static int cmp_(uint32_t a, uint32_t b, int unordered) {
-  const float x = f_(a), y = f_(b);
-  if (isnan(x) || isnan(y))
+  if (is_nan_(a) || is_nan_(b))
     return unordered;
+  const float x = f_(a), y = f_(b);
   return x < y ? -1 : x > y ? 1 : 0;
 }
 int bsecsf___eqsf2(uint32_t a, uint32_t b) { return cmp_(a, b, 1) != 0; }
@@ -55,8 +56,20 @@ int bsecsf___lesf2(uint32_t a, uint32_t b) { return cmp_(a, b, 2); }
 int bsecsf___gtsf2(uint32_t a, uint32_t b) { return cmp_(a, b, -2); }
 int bsecsf___gesf2(uint32_t a, uint32_t b) { return cmp_(a, b, -2); }
 
-int32_t bsecsf___fixsfsi(uint32_t a) { return (int32_t) f_(a); }
-uint32_t bsecsf___fixunssfsi(uint32_t a) { return (uint32_t) f_(a); }
+// Out-of-range inputs, infinities and NaNs saturate by sign like libgcc's soft-float helpers,
+// decided on the bits because the C cast is undefined there.
+int32_t bsecsf___fixsfsi(uint32_t a) {
+  if ((a & 0x7fffffffu) >= 0x4f000000u)  // |x| >= 2^31, inf or NaN
+    return (a >> 31) ? INT32_MIN : INT32_MAX;
+  return (int32_t) f_(a);
+}
+uint32_t bsecsf___fixunssfsi(uint32_t a) {
+  if (a >> 31)  // negative (truncates to 0 or below), -inf or -NaN
+    return 0;
+  if (a >= 0x4f800000u)  // x >= 2^32, inf or NaN
+    return UINT32_MAX;
+  return (uint32_t) f_(a);
+}
 uint32_t bsecsf___floatsisf(int32_t a) { return u_((float) a); }
 uint32_t bsecsf___floatunsisf(uint32_t a) { return u_((float) a); }
 uint32_t bsecsf___floatdisf(int64_t a) { return u_((float) a); }

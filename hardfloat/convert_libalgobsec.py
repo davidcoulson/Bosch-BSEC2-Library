@@ -39,6 +39,8 @@ ABI_NEUTRAL = {
 }
 EF_RISCV_FLOAT_ABI = 0x6
 EF_RISCV_FLOAT_ABI_SINGLE = 0x2
+EM_RISCV = 243
+ET_REL = 1
 
 
 def symbols(nm, archive, *flags):
@@ -47,7 +49,8 @@ def symbols(nm, archive, *flags):
 
 
 def main(nm, objcopy, src, dst):
-    external = symbols(nm, src, "-u") - symbols(nm, src, "--defined-only")
+    # Global definitions only: a local symbol in one object can't satisfy another object's import.
+    external = symbols(nm, src, "-u") - symbols(nm, src, "-g", "--defined-only")
     unknown = external - set(SHIMMED) - ABI_NEUTRAL
     if unknown:
         sys.exit("libalgobsec.a calls functions with no known float ABI: " + ", ".join(sorted(unknown)))
@@ -66,15 +69,27 @@ def main(nm, objcopy, src, dst):
     if data[:8] != b"!<arch>\n":
         sys.exit(f"{src} is not an ar archive")
     pos = 8
+    patched = 0
     while pos < len(data):
+        if data[pos + 58:pos + 60] != b"`\n":
+            sys.exit(f"{src}: bad ar member header at offset {pos}")
         size = int(data[pos + 48:pos + 58].decode().strip())
         body = pos + 60
+        if size < 0 or body + size > len(data):
+            sys.exit(f"{src}: ar member at offset {pos} runs past the end")
         if data[body:body + 4] == b"\x7fELF":
+            # ELF32, little-endian, relocatable, RISC-V: the only layout offset 36 is right for.
+            e_type, e_machine = struct.unpack_from("<HH", data, body + 16)
+            if size < 52 or data[body + 4] != 1 or data[body + 5] != 1 or e_type != ET_REL or e_machine != EM_RISCV:
+                sys.exit(f"{src}: member at offset {pos} is not an ELF32 little-endian RISC-V object")
             flags = struct.unpack_from("<I", data, body + 36)[0]
             if flags & EF_RISCV_FLOAT_ABI:
                 sys.exit(f"{src} is not soft-float (e_flags {flags:#x})")
             struct.pack_into("<I", data, body + 36, flags | EF_RISCV_FLOAT_ABI_SINGLE)
+            patched += 1
         pos = body + size + (size & 1)
+    if not patched:
+        sys.exit(f"{src} has no RISC-V objects to convert")
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, dst)
